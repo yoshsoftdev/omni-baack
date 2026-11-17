@@ -2,6 +2,7 @@ package meta_test
 
 import (
 	"github.com/omnichannel/omni-chan-v2/pkg/serviceerrors"
+	"strings"
 
 	"errors"
 
@@ -102,6 +103,7 @@ type signupChannelRepo struct {
 	channels map[uuid.UUID]*channel.Channel
 	creds    *channel.Credentials
 	ob       *channel.Onboarding
+	byPhone  *channel.Channel // what FindByPhoneNumberID returns (any team)
 }
 
 func (s *signupChannelRepo) Create(_ context.Context, ch *channel.Channel) error {
@@ -170,6 +172,9 @@ func (s *signupChannelRepo) FindOnboarding(context.Context, uuid.UUID) (*channel
 }
 func (s *signupChannelRepo) CountMetaReady(context.Context, uuid.UUID) (int64, error) { return 0, nil }
 func (s *signupChannelRepo) FindByPhoneNumberID(context.Context, string) (*channel.Channel, error) {
+	if s.byPhone != nil {
+		return s.byPhone, nil
+	}
 	return nil, repository.ErrNotFound
 }
 func (s *signupChannelRepo) FindByWABAID(context.Context, string) (*channel.Channel, error) {
@@ -474,5 +479,48 @@ func TestEmbeddedSignupRequiresChannelManage(t *testing.T) {
 	unset.SetAuthorizer(nil)
 	if _, err := unset.StartTeamEmbeddedSignup(context.Background(), uuid.New(), uuid.New(), "owner"); !errors.Is(err, serviceerrors.ErrForbidden) {
 		t.Fatalf("without an authorizer the check must fail closed, got %v", err)
+	}
+}
+
+func completeSignup(t *testing.T, chRepo *signupChannelRepo, teamID uuid.UUID) error {
+	t.Helper()
+	meta := &mockMetaClient{phoneNums: []metasvc.PhoneNumber{{ID: "phone-1", DisplayPhoneNumber: "+123"}}}
+	svc := newTestSignupService(meta, chRepo, newMemorySessionRepo())
+	userID := uuid.New()
+	start, err := svc.StartTeamEmbeddedSignup(context.Background(), teamID, userID, "owner")
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	_, err = svc.CompleteTeamEmbeddedSignup(context.Background(), teamID, userID, "owner", start.SessionID, metasvc.CompleteEmbeddedSignupInput{
+		Code: "code-" + uuid.NewString(), OAuthState: start.OAuthState, WABAID: "waba-1", PhoneNumberID: "phone-1",
+	})
+	return err
+}
+
+func TestEmbeddedSignupRefusesNumberOfAnotherTeam(t *testing.T) {
+	phone := "phone-1"
+	chRepo := &signupChannelRepo{byPhone: &channel.Channel{ID: uuid.New(), TeamID: uuid.New(), PhoneNumberID: &phone}}
+	err := completeSignup(t, chRepo, uuid.New())
+	if err == nil || !strings.Contains(err.Error(), "another Omni-Chan workspace") {
+		t.Fatalf("a number owned by another workspace must be refused, got %v", err)
+	}
+	if len(chRepo.channels) != 0 || chRepo.creds != nil {
+		t.Fatal("refused signup must not persist anything")
+	}
+}
+
+func TestEmbeddedSignupRetryReusesTeamChannel(t *testing.T) {
+	teamID := uuid.New()
+	phone := "phone-1"
+	prior := &channel.Channel{ID: uuid.New(), TeamID: teamID, PhoneNumberID: &phone}
+	chRepo := &signupChannelRepo{byPhone: prior}
+	if err := completeSignup(t, chRepo, teamID); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if _, ok := chRepo.channels[prior.ID]; !ok || len(chRepo.channels) != 1 {
+		t.Fatal("retry must reconnect the existing channel, not create a duplicate")
+	}
+	if chRepo.creds == nil || chRepo.creds.ChannelID != prior.ID {
+		t.Fatal("credentials must land on the existing channel")
 	}
 }

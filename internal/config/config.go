@@ -57,6 +57,8 @@ type MetaConfig struct {
 type AppConfig struct {
 	Name string
 	Env  string
+	// RegistrationEnabled opens public POST /auth/register; off by default (accounts come from invitations).
+	RegistrationEnabled bool
 }
 
 type HTTPConfig struct {
@@ -104,6 +106,8 @@ func Load() (*Config, error) {
 		App: AppConfig{
 			Name: getEnv("APP_NAME", "omni-chan"),
 			Env:  getEnv("APP_ENV", "development"),
+
+			RegistrationEnabled: getEnvBool("AUTH_REGISTRATION_ENABLED", false),
 		},
 		HTTP: HTTPConfig{
 			Host:         getEnv("HTTP_HOST", "0.0.0.0"),

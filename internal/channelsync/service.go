@@ -3,6 +3,8 @@ package channelsync
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -137,6 +139,12 @@ func (s *Service) GetStatus(ctx context.Context, teamID, userID uuid.UUID, actor
 		return nil, err
 	}
 
+	if settleStaleHistorySync(state, time.Now().UTC()) {
+		if err := s.state.UpdateState(ctx, state); err != nil {
+			return nil, serviceerrors.MapRepository(err)
+		}
+	}
+
 	created := state.ContactsCreated
 	updated := state.ContactsUpdated
 	synced := state.TemplatesSynced
@@ -156,6 +164,7 @@ func (s *Service) GetStatus(ctx context.Context, teamID, userID uuid.UUID, actor
 		Conversations: ResourceStatus{
 			Status:   state.ConversationsStatus,
 			Imported: &imported,
+			Reason:   state.ConversationsReason,
 		},
 		LastSyncAt: state.LastSyncAt,
 	}, nil
@@ -192,7 +201,8 @@ func (s *Service) SyncContacts(ctx context.Context, teamID, userID uuid.UUID, ac
 		return nil, serviceerrors.MapRepository(err)
 	}
 
-	if ch.PhoneNumberID != nil && s.meta != nil {
+	// Meta answers smb_app_state_sync once per onboarding; a second request only errors.
+	if ch.PhoneNumberID != nil && s.meta != nil && state.ContactsSyncRequestID == nil {
 		resp, syncErr := s.meta.RequestSMBSync(ctx, *ch.PhoneNumberID, token, "smb_app_state_sync")
 		if syncErr != nil {
 			state.ContactsStatus = SyncFailed
@@ -251,38 +261,42 @@ func (s *Service) SyncConversations(ctx context.Context, teamID, userID uuid.UUI
 		return nil, serviceerrors.NewPermissionRequired("conversation_sync", "Additional Meta permission is required to synchronize conversations.")
 	}
 
-	state.ConversationsStatus = SyncInProgress
-	_ = s.state.UpdateState(ctx, state)
-
-	imported := 0
-	if ch.PhoneNumberID != nil && s.meta != nil {
-		resp, syncErr := s.meta.RequestSMBSync(ctx, *ch.PhoneNumberID, token, "history")
-		if syncErr == nil && resp != nil && resp.RequestID != "" {
-			reqID := resp.RequestID
-			state.HistorySyncRequestID = &reqID
+	now := time.Now().UTC()
+	if reason := historySyncBlocked(state, ch.LastConnectedAt, now); reason != "" {
+		if state.HistorySyncRequestID == nil {
+			state.ConversationsStatus = SyncFailed
+			state.ConversationsReason = &reason
+			if err := s.state.UpdateState(ctx, state); err != nil {
+				return nil, serviceerrors.MapRepository(err)
+			}
 		}
+		return conversationResult(state), nil
+	}
+	if ch.PhoneNumberID == nil || s.meta == nil {
+		return nil, serviceerrors.NewValidation("conversation_sync", "this channel has no WhatsApp number to sync")
 	}
 
-	now := time.Now().UTC()
-	reason := "No conversations available from Meta."
-	out := &ConversationSyncResult{Imported: imported, Reason: &reason}
-
-	// #region agent log
-	debug.AgentLog("H5", "channelsync/service.go:SyncConversations", "manual sync completed without waiting webhooks", map[string]any{
-		"channel_id": channelID.String(), "imported": imported, "history_request_id": state.HistorySyncRequestID,
-	})
-	// #endregion
-
-	state.ConversationsStatus = SyncCompleted
-	state.ConversationsImported = imported
-	state.ConversationsReason = &reason
-	state.ConversationsLastSyncAt = &now
-	state.LastSyncAt = &now
+	resp, syncErr := s.meta.RequestSMBSync(ctx, *ch.PhoneNumberID, token, "history")
+	if syncErr != nil || resp == nil || resp.RequestID == "" {
+		reason := historySyncErrorReason(syncErr)
+		slog.WarnContext(ctx, "history_sync_request_failed", "channel_id", channelID.String(), "error", fmt.Sprint(syncErr), "reason", reason)
+		state.ConversationsStatus = SyncFailed
+		state.ConversationsReason = &reason
+	} else {
+		// Lock the one-shot request; the import itself arrives later as "history" webhooks.
+		reqID := resp.RequestID
+		reason := historySyncWaitingReason
+		state.HistorySyncRequestID = &reqID
+		state.ConversationsStatus = SyncInProgress
+		state.ConversationsReason = &reason
+		state.ConversationsLastSyncAt = &now
+		state.LastSyncAt = &now
+	}
 	if err := s.state.UpdateState(ctx, state); err != nil {
 		return nil, serviceerrors.MapRepository(err)
 	}
 	s.refreshReadiness(ctx, teamID)
-	return out, nil
+	return conversationResult(state), nil
 }
 
 func (s *Service) SyncTemplates(ctx context.Context, teamID, userID uuid.UUID, actorRole string, channelID uuid.UUID) (*template.SyncResult, error) {
@@ -441,10 +455,7 @@ func (s *Service) handleHistoryEvent(ctx context.Context, event *metapkg.History
 	// #endregion
 
 	if event.Declined {
-		reason := event.DeclineReason
-		if reason == "" {
-			reason = "No conversations available from Meta."
-		}
+		reason := historySyncDeclined
 		state, err := s.state.EnsureState(ctx, ch.ID)
 		if err != nil {
 			return err
@@ -552,12 +563,14 @@ func (s *Service) handleHistoryEvent(ctx context.Context, event *metapkg.History
 		return err
 	}
 	state.ConversationsImported += imported
-	state.ConversationsStatus = SyncCompleted
+	state.ConversationsStatus = SyncInProgress
 	now := time.Now().UTC()
 	state.ConversationsLastSyncAt = &now
 	state.LastSyncAt = &now
 	if event.Progress >= 100 {
-		if imported == 0 {
+		state.ConversationsStatus = SyncCompleted
+		state.ConversationsReason = nil
+		if state.ConversationsImported == 0 {
 			reason := "No conversations available from Meta."
 			state.ConversationsReason = &reason
 			// #region agent log

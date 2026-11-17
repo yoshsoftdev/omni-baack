@@ -406,6 +406,7 @@ func Run(role Role) {
 		}),
 		V1: v1.Deps{
 			Auth:                 handler.NewAuthHandler(authService),
+			RegistrationEnabled:  cfg.App.RegistrationEnabled,
 			Workspace:            handler.NewWorkspaceHandler(workspaceService),
 			Team:                 handler.NewTeamHandler(teamService, rbacService),
 			Channel:              handler.NewChannelHandler(channelService, metaHealthService, embeddedSignupService, paymentService, channelSyncService),

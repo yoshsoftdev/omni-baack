@@ -335,7 +335,7 @@ func (s *EmbeddedSignupService) finalizeEmbeddedSignup(
 	if s.sessions != nil {
 		if used, err := s.sessions.FindByOAuthCodeHash(ctx, teamID, codeHash); err == nil && used != nil {
 			if pendingSessionID == "" || used.ID.String() != pendingSessionID {
-				return nil, serviceerrors.NewValidation("code", "authorization code has already been used")
+				return nil, serviceerrors.NewValidation("code", "This Meta login was already used. Click \"Start Setup\" again to open a fresh Meta window.")
 			}
 		}
 	}
@@ -346,6 +346,11 @@ func (s *EmbeddedSignupService) finalizeEmbeddedSignup(
 	}
 
 	display, err := s.validateEmbeddedAssets(ctx, wabaID, phoneNumberID, businessID, tokenResp.AccessToken)
+	if err != nil {
+		return nil, err
+	}
+
+	existing, err = s.resolveSignupChannel(ctx, teamID, existing, phoneNumberID)
 	if err != nil {
 		return nil, err
 	}
@@ -522,6 +527,30 @@ func (s *EmbeddedSignupService) finalizeEmbeddedSignup(
 	}, nil
 }
 
+// resolveSignupChannel stops a signup from silently rewiring or duplicating a number:
+// a reconnect must keep its number, a retry after a half-finished signup reuses the
+// team's channel, and a number another workspace already uses is refused.
+func (s *EmbeddedSignupService) resolveSignupChannel(ctx context.Context, teamID uuid.UUID, existing *channel.Channel, phoneNumberID string) (*channel.Channel, error) {
+	if existing != nil {
+		if existing.PhoneNumberID != nil && *existing.PhoneNumberID != "" && *existing.PhoneNumberID != phoneNumberID {
+			shown := *existing.PhoneNumberID
+			if existing.PhoneNumber != nil {
+				shown = *existing.PhoneNumber
+			}
+			return nil, serviceerrors.NewValidation("phone_number_id", "You picked a different number than this channel uses ("+shown+"). Run the setup again and pick the same number, or add it as a new channel.")
+		}
+		return existing, nil
+	}
+	prior, err := s.channels.FindByPhoneNumberID(ctx, phoneNumberID)
+	if err != nil || prior == nil {
+		return nil, nil
+	}
+	if prior.TeamID != teamID {
+		return nil, serviceerrors.NewValidation("phone_number_id", "This WhatsApp number is already connected to another Omni-Chan workspace. Remove it there first, or ask that workspace's owner to invite you.")
+	}
+	return prior, nil
+}
+
 func (s *EmbeddedSignupService) ensureAppSubscribed(ctx context.Context, teamID, channelID uuid.UUID, wabaID, accessToken string) {
 	if strings.TrimSpace(wabaID) == "" || strings.TrimSpace(accessToken) == "" {
 		return
@@ -543,11 +572,11 @@ func (s *EmbeddedSignupService) validateEmbeddedAssets(
 ) (string, error) {
 	phone, err := s.meta.GetPhoneNumber(ctx, phoneNumberID, accessToken)
 	if err != nil {
-		return "", serviceerrors.NewValidation("phone_number_id", "invalid phone number")
+		return "", serviceerrors.NewValidation("phone_number_id", "Meta did not give Omni-Chan access to the phone number you picked. Run the setup again and make sure the number is selected in the Meta window.")
 	}
 	numbers, err := s.meta.GetPhoneNumbers(ctx, wabaID, accessToken)
 	if err != nil {
-		return "", serviceerrors.NewValidation("waba_id", "invalid WhatsApp Business Account ID")
+		return "", serviceerrors.NewValidation("waba_id", "Meta did not give Omni-Chan access to the WhatsApp Business account you picked. Run the setup again and choose the same business and account.")
 	}
 	found := false
 	for _, n := range numbers {
@@ -557,11 +586,11 @@ func (s *EmbeddedSignupService) validateEmbeddedAssets(
 		}
 	}
 	if !found {
-		return "", serviceerrors.NewValidation("phone_number_id", "phone number does not belong to the WABA")
+		return "", serviceerrors.NewValidation("phone_number_id", "The phone number you picked belongs to a different WhatsApp Business account. Run the setup again and choose the account that holds this number.")
 	}
 	if businessID != "" {
 		if _, err := s.meta.GetBusiness(ctx, businessID, accessToken); err != nil {
-			return "", serviceerrors.NewValidation("business_id", "invalid business id")
+			return "", serviceerrors.NewValidation("business_id", "Meta did not give Omni-Chan access to the business portfolio you picked. Run the setup again and choose a business where you are an admin.")
 		}
 	}
 	display := phoneNumberID
@@ -628,11 +657,11 @@ func hashOAuthCode(code string) string {
 func mapOAuthError(err error) error {
 	switch metapkg.ClassifyOAuthError(err) {
 	case metapkg.OAuthErrorExpired:
-		return serviceerrors.NewValidation("code", "authorization code expired")
+		return serviceerrors.NewValidation("code", "The Meta login expired before it could be saved. Click \"Start Setup\" again; you can pick the same business and number.")
 	case metapkg.OAuthErrorInvalid:
 		return serviceerrors.NewValidation("code", "invalid authorization code")
 	default:
-		return serviceerrors.NewValidation("code", "invalid authorization code")
+		return serviceerrors.NewValidation("code", "Meta did not accept the login. Click \"Start Setup\" again; you can pick the same business and number.")
 	}
 }
 

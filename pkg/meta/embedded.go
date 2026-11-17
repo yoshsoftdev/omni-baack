@@ -119,7 +119,7 @@ func (c *Client) RequestSMBSync(ctx context.Context, phoneNumberID, accessToken,
 
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("request smb sync error: %s", strings.TrimSpace(string(body)))
+		return nil, NewAPIError(resp.StatusCode, string(body))
 	}
 
 	var result SMBSyncResponse

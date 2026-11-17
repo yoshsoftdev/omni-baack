@@ -70,8 +70,9 @@ type ContactSyncResult struct {
 }
 
 type ConversationSyncResult struct {
-	Imported int     `json:"imported"`
-	Reason   *string `json:"reason,omitempty"`
+	Status   SyncStatus `json:"status"`
+	Imported int        `json:"imported"`
+	Reason   *string    `json:"reason,omitempty"`
 }
 
 type ResourceStatus struct {
@@ -80,6 +81,7 @@ type ResourceStatus struct {
 	Updated *int       `json:"updated,omitempty"`
 	Synced  *int       `json:"synced,omitempty"`
 	Imported *int      `json:"imported,omitempty"`
+	Reason   *string   `json:"reason,omitempty"`
 }
 
 type StatusResponse struct {

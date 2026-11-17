@@ -36,4 +36,5 @@ type Deps struct {
 	Meta                 *metasvc.Handler
 	ActorResolver        auth.ActorResolver
 	JWT                  *jwtmanager.Manager
+	RegistrationEnabled  bool
 }

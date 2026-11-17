@@ -34,7 +34,9 @@ func Register(router fiber.Router, deps Deps) {
 
 	authGroup := router.Group("/auth")
 	if deps.Auth != nil {
-		authGroup.Post("/register", deps.Auth.Register)
+		if deps.RegistrationEnabled {
+			authGroup.Post("/register", deps.Auth.Register)
+		}
 		authGroup.Post("/login", deps.Auth.Login)
 		authGroup.Post("/refresh", deps.Auth.Refresh)
 		authGroup.Post("/logout", deps.Auth.Logout)
