@@ -15,6 +15,7 @@ import (
 const channelSelectColumns = `
 	id, team_id, name, provider, channel_type, status, connection_type,
 	phone_number, waba_id, phone_number_id, business_id, ig_user_id, is_coex, health_metadata, last_connected_at,
+	messaging_status, messaging_status_reason, messaging_status_updated_at,
 	created_at, updated_at, deleted_at
 `
 
@@ -40,6 +41,7 @@ type Repository interface {
 	FindByIGUserIDGlobal(ctx context.Context, igUserID string) (*Channel, error)
 	FindConnectedByType(ctx context.Context, teamID uuid.UUID, channelType ChannelType) (*Channel, error)
 	UpdateHealthMetadata(ctx context.Context, channelID uuid.UUID, metadata []byte) error
+	UpdateMessagingStatus(ctx context.Context, channelID uuid.UUID, status MessagingStatus, reason string) error
 }
 
 type PostgresRepository struct {
@@ -362,9 +364,11 @@ func scanChannelRow(row pgx.Row) (*Channel, error) {
 	var status string
 	var channelType string
 	var connType *string
+	var messagingStatus string
 	err := row.Scan(
 		&ch.ID, &ch.TeamID, &ch.Name, &ch.Provider, &channelType, &status, &connType,
 		&ch.PhoneNumber, &ch.WABAID, &ch.PhoneNumberID, &ch.BusinessID, &ch.IGUserID, &ch.IsCoex, &ch.HealthMetadata, &ch.LastConnectedAt,
+		&messagingStatus, &ch.MessagingStatusReason, &ch.MessagingStatusUpdatedAt,
 		&ch.CreatedAt, &ch.UpdatedAt, &ch.DeletedAt,
 	)
 	if err != nil {
@@ -374,6 +378,7 @@ func scanChannelRow(row pgx.Row) (*Channel, error) {
 		return nil, fmt.Errorf("scan channel: %w", err)
 	}
 	ch.Status = Status(status)
+	ch.MessagingStatus = MessagingStatus(messagingStatus)
 	if channelType == "" {
 		channelType = string(TypeWhatsApp)
 	}
@@ -383,4 +388,35 @@ func scanChannelRow(row pgx.Row) (*Channel, error) {
 		ch.ConnectionType = &ct
 	}
 	return &ch, nil
+}
+
+// UpdateMessagingStatus records Meta's send eligibility; a write with the same values is a no-op.
+func (r *PostgresRepository) UpdateMessagingStatus(ctx context.Context, channelID uuid.UUID, status MessagingStatus, reason string) error {
+	_, err := r.db.Pool.Exec(ctx, `
+		UPDATE channels
+		SET messaging_status = $1, messaging_status_reason = NULLIF($2, ''), messaging_status_updated_at = NOW()
+		WHERE id = $3 AND deleted_at IS NULL
+			AND (messaging_status IS DISTINCT FROM $1 OR messaging_status_reason IS DISTINCT FROM NULLIF($2, ''))
+	`, string(status), reason, channelID)
+	return repository.MapError(err)
+}
+
+// ListConnectedWhatsApp returns every connected WhatsApp channel across teams, for background health checks.
+func (r *PostgresRepository) ListConnectedWhatsApp(ctx context.Context) ([]Channel, error) {
+	rows, err := r.db.Pool.Query(ctx, `SELECT `+channelSelectColumns+` FROM channels
+		WHERE deleted_at IS NULL AND channel_type = $1 AND status = $2 AND waba_id IS NOT NULL`,
+		string(TypeWhatsApp), string(StatusConnected))
+	if err != nil {
+		return nil, repository.MapError(err)
+	}
+	defer rows.Close()
+	var out []Channel
+	for rows.Next() {
+		ch, err := scanChannelRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *ch)
+	}
+	return out, rows.Err()
 }

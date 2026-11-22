@@ -388,6 +388,7 @@ func (createTestRbacRepo) GetPermissionMatrix(context.Context) ([]rbac.Permissio
 func (createTestRbacRepo) CreateRole(context.Context, *rbac.Role) error { return nil }
 func (createTestRbacRepo) UpdateRole(context.Context, *rbac.Role) error { return nil }
 func (createTestRbacRepo) SoftDeleteRole(context.Context, uuid.UUID) error { return nil }
+func (m *createTestChannelRepo) UpdateMessagingStatus(context.Context, uuid.UUID, channel.MessagingStatus, string) error { return nil }
 func (createTestRbacRepo) ReplaceRolePermissions(context.Context, uuid.UUID, []string) error {
 	return nil
 }

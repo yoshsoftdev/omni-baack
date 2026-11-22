@@ -206,6 +206,26 @@ func (h *ChannelHandler) Health(c *fiber.Ctx) error {
 	return response.OK(c, "ok", result)
 }
 
+// RefreshMessagingStatus re-reads Meta's health_status so a lifted block clears without waiting for the scheduler.
+func (h *ChannelHandler) RefreshMessagingStatus(c *fiber.Ctx) error {
+	actor, err := requireActor(c)
+	if err != nil {
+		return response.Unauthorized(c, "unauthorized")
+	}
+	id, err := parseUUIDParam(c, "id")
+	if err != nil {
+		return response.BadRequest(c, "invalid channel id")
+	}
+	if h.health == nil {
+		return response.FeatureNotAvailable(c, "channel health checks are not configured")
+	}
+	ch, err := h.health.RefreshMessagingStatus(c.Context(), actor.TeamID, id, actor.Role)
+	if err != nil {
+		return mapError(c, err)
+	}
+	return response.OK(c, "ok", ch)
+}
+
 func (h *ChannelHandler) StartTeamEmbeddedSignup(c *fiber.Ctx) error {
 	actor, err := requireActor(c)
 	if err != nil {
@@ -219,6 +239,41 @@ func (h *ChannelHandler) StartTeamEmbeddedSignup(c *fiber.Ctx) error {
 		return mapError(c, err)
 	}
 	return response.OK(c, "embedded signup started", result)
+}
+
+// GetBusinessProfile returns the business details pre-filled into the Meta signup window.
+func (h *ChannelHandler) GetBusinessProfile(c *fiber.Ctx) error {
+	actor, err := requireActor(c)
+	if err != nil {
+		return response.Unauthorized(c, "unauthorized")
+	}
+	if h.embeddedSignup == nil {
+		return response.FeatureNotAvailable(c, "embedded signup is not configured")
+	}
+	profile, err := h.embeddedSignup.GetBusinessProfile(c.Context(), actor.TeamID, actor.Role)
+	if err != nil {
+		return mapError(c, err)
+	}
+	return response.OK(c, "ok", profile)
+}
+
+func (h *ChannelHandler) SaveBusinessProfile(c *fiber.Ctx) error {
+	actor, err := requireActor(c)
+	if err != nil {
+		return response.Unauthorized(c, "unauthorized")
+	}
+	if h.embeddedSignup == nil {
+		return response.FeatureNotAvailable(c, "embedded signup is not configured")
+	}
+	var req metasvc.BusinessProfile
+	if err := c.BodyParser(&req); err != nil {
+		return response.BadRequest(c, "invalid request body")
+	}
+	profile, err := h.embeddedSignup.SaveBusinessProfile(c.Context(), actor.TeamID, actor.Role, req)
+	if err != nil {
+		return mapError(c, err)
+	}
+	return response.OK(c, "business profile saved", profile)
 }
 
 func (h *ChannelHandler) CompleteTeamEmbeddedSignup(c *fiber.Ctx) error {

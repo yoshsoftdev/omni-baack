@@ -197,7 +197,8 @@ func (s *Service) AttachToMessage(ctx context.Context, teamID, messageID uuid.UU
 }
 
 // ApplyDeliveryStatus updates message delivery status with monotonic progression.
-func (s *Service) ApplyDeliveryStatus(ctx context.Context, wamid string, status Status) error {
+// failureReason is stored only for StatusFailed and pushed to the inbox with the update.
+func (s *Service) ApplyDeliveryStatus(ctx context.Context, wamid string, status Status, failureReason string) error {
 	wamid = strings.TrimSpace(wamid)
 	if wamid == "" {
 		return errors.New("wamid is required")
@@ -209,8 +210,14 @@ func (s *Service) ApplyDeliveryStatus(ctx context.Context, wamid string, status 
 	if !shouldApplyStatus(m.Status, status) {
 		return nil
 	}
-	if err := s.messages.UpdateStatus(ctx, m.TeamID, m.ID, status); err != nil {
+	if status != StatusFailed {
+		failureReason = ""
+	}
+	if err := s.messages.UpdateStatus(ctx, m.TeamID, m.ID, status, failureReason); err != nil {
 		return err
+	}
+	if failureReason != "" {
+		m.FailureReason = &failureReason
 	}
 	s.publishStatusUpdate(ctx, m, status)
 	return nil

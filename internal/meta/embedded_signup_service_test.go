@@ -196,6 +196,7 @@ func (s *signupChannelRepo) UpdateHealthMetadata(context.Context, uuid.UUID, []b
 type mockMetaClient struct {
 	exchange  func(code string) (*metapkg.TokenResponse, error)
 	subscribe func(wabaID string) error
+	business  func(businessID string) error
 	phoneNums []metasvc.PhoneNumber
 }
 
@@ -223,10 +224,16 @@ func (m *mockMetaClient) GetWABAPrimaryFunding(context.Context, string, string) 
 func (m *mockMetaClient) GetWABAHealthStatus(context.Context, string, string) (*metapkg.WABAHealthStatus, error) {
 	return &metapkg.WABAHealthStatus{CanSendMessage: "AVAILABLE"}, nil
 }
-func (m *mockMetaClient) GetBusiness(context.Context, string, string) (*metasvc.Business, error) {
-	return &metasvc.Business{ID: "biz-1"}, nil
+func (m *mockMetaClient) GetBusiness(_ context.Context, businessID, _ string) (*metasvc.Business, error) {
+	if m.business != nil {
+		if err := m.business(businessID); err != nil {
+			return nil, err
+		}
+	}
+	return &metasvc.Business{ID: businessID}, nil
 }
 func (m *mockMetaClient) Ping(context.Context, string) error { return nil }
+func (s *signupChannelRepo) UpdateMessagingStatus(context.Context, uuid.UUID, channel.MessagingStatus, string) error { return nil }
 func (m *mockMetaClient) ExchangeEmbeddedCode(_ context.Context, _, _, code string) (*metasvc.TokenResponse, error) {
 	if m.exchange != nil {
 		return m.exchange(code)
@@ -522,5 +529,35 @@ func TestEmbeddedSignupRetryReusesTeamChannel(t *testing.T) {
 	}
 	if chRepo.creds == nil || chRepo.creds.ChannelID != prior.ID {
 		t.Fatal("credentials must land on the existing channel")
+	}
+}
+
+// A signup token without business_management cannot read the business node; signup must still connect.
+func TestEmbeddedSignupUnreadableBusinessStillConnects(t *testing.T) {
+	teamID := uuid.New()
+	channelID := uuid.New()
+	chRepo := &signupChannelRepo{ch: &channel.Channel{ID: channelID, TeamID: teamID, Status: channel.StatusDisconnected}}
+	cipher, _ := cryptoutil.NewTokenCipherFromBase64("MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
+	meta := &mockMetaClient{business: func(string) error { return errors.New("(#100) Missing Permission") }}
+	svc := metasvc.NewEmbeddedSignupService(meta, chRepo, newMemorySessionRepo(), cipher, config.MetaConfig{
+		AppID: "app", AppSecret: "secret", ConfigID: "cfg",
+	}, &readinessSpy{}, nil)
+	svc.SetAuthorizer(allowAll{})
+
+	start, err := svc.StartEmbeddedSignup(context.Background(), teamID, channelID, "owner")
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	result, err := svc.CompleteEmbeddedSignup(context.Background(), teamID, channelID, "owner", start.SessionID, metasvc.CompleteEmbeddedSignupInput{
+		Code: "auth-code", OAuthState: start.OAuthState, BusinessID: "biz-x", WABAID: "waba-1", PhoneNumberID: "phone-1",
+	})
+	if err != nil {
+		t.Fatalf("complete: %v", err)
+	}
+	if result.Status != string(channel.StatusConnected) {
+		t.Fatalf("status = %s, want connected", result.Status)
+	}
+	if chRepo.ch.BusinessID != nil {
+		t.Fatalf("unverified business_id stored: %q", *chRepo.ch.BusinessID)
 	}
 }

@@ -957,6 +957,7 @@ type CampaignDelivery interface {
 // StatusHandler processes meta.message.status.* events.
 type StatusHandler struct {
 	resolver    *resolver.TenantResolver
+	channels    channel.Repository
 	messages    *message.Service
 	delivery    CampaignDelivery
 	idempotency idempotency.Store
@@ -966,6 +967,7 @@ type StatusHandler struct {
 
 func NewStatusHandler(
 	resolver *resolver.TenantResolver,
+	channels channel.Repository,
 	messages *message.Service,
 	delivery CampaignDelivery,
 	store idempotency.Store,
@@ -975,7 +977,7 @@ func NewStatusHandler(
 	if log == nil {
 		log = slog.Default()
 	}
-	return &StatusHandler{resolver: resolver, messages: messages, delivery: delivery, idempotency: store, metrics: metrics, log: log}
+	return &StatusHandler{resolver: resolver, channels: channels, messages: messages, delivery: delivery, idempotency: store, metrics: metrics, log: log}
 }
 
 func (h *StatusHandler) Handle(ctx context.Context, event sharedevents.CanonicalEvent) error {
@@ -1006,8 +1008,19 @@ func (h *StatusHandler) Handle(ctx context.Context, event sharedevents.Canonical
 				}
 			}
 		} else {
-			if err := h.messages.ApplyDeliveryStatus(ctx, payload.WAMID, status); err != nil {
+			reason, code := "", 0
+			if status == message.StatusFailed {
+				var title, detail string
+				code, title, detail = metaStatusError(payload.Raw, payload.WAMID)
+				reason = metaFailureReason(code, title, detail)
+			}
+			if err := h.messages.ApplyDeliveryStatus(ctx, payload.WAMID, status, reason); err != nil {
 				if !errors.Is(err, repository.ErrNotFound) {
+					return err
+				}
+			}
+			if metaAccountBlocked[code] && h.channels != nil {
+				if err := h.channels.UpdateMessagingStatus(ctx, tenant.ChannelID, channel.MessagingBlocked, reason); err != nil {
 					return err
 				}
 			}
@@ -1034,7 +1047,86 @@ func (h *StatusHandler) Handle(ctx context.Context, event sharedevents.Canonical
 		"status", status,
 		"event_type", event.Type,
 	)
+	if status == message.StatusFailed {
+		code, title, detail := metaStatusError(payload.Raw, payload.WAMID)
+		h.log.Warn("message delivery failed",
+			"event", "message_delivery_failed",
+			"team_id", tenant.TeamID.String(),
+			"phone_number_id", payload.PhoneNumberID,
+			"wamid", payload.WAMID,
+			"meta_error_code", code,
+			"meta_error_title", title,
+			"meta_error_detail", detail,
+		)
+	}
 	return nil
+}
+
+// metaStatusError pulls Meta's failure reason for one wamid out of the webhook's
+// change.value; Meta puts it in statuses[].errors[] and nowhere else.
+func metaStatusError(raw json.RawMessage, wamid string) (code int, title, detail string) {
+	var value struct {
+		Statuses []struct {
+			ID     string `json:"id"`
+			Errors []struct {
+				Code      int    `json:"code"`
+				Title     string `json:"title"`
+				Message   string `json:"message"`
+				ErrorData struct {
+					Details string `json:"details"`
+				} `json:"error_data"`
+			} `json:"errors"`
+		} `json:"statuses"`
+	}
+	if json.Unmarshal(raw, &value) != nil {
+		return 0, "", ""
+	}
+	for _, st := range value.Statuses {
+		if st.ID != wamid || len(st.Errors) == 0 {
+			continue
+		}
+		e := st.Errors[0]
+		detail = e.ErrorData.Details
+		if detail == "" {
+			detail = e.Message
+		}
+		return e.Code, e.Title, detail
+	}
+	return 0, "", ""
+}
+
+// metaAccountBlocked are failure codes that mean the whole account can't send, not just this message.
+var metaAccountBlocked = map[int]bool{131031: true, 368: true}
+
+// metaFailureHints turns the Cloud API failures users actually hit into a next step.
+var metaFailureHints = map[int]string{
+	131031: "Meta locked this WhatsApp Business account. Check Account quality in WhatsApp Manager and request a review.",
+	131047: "More than 24 hours since the customer last wrote. Send an approved template instead.",
+	131026: "The recipient can't receive this message (not on WhatsApp or app out of date).",
+	131042: "Meta payment issue. Add or fix the payment method in WhatsApp Manager.",
+	131048: "Meta limited sending because of spam reports. Slow down and check message quality.",
+	131049: "Meta held this marketing message to protect the customer's experience. Try again later.",
+	131050: "The customer stopped receiving marketing messages from this business.",
+	131056: "Too many messages to this number in a short time. Wait a moment and retry.",
+	368:    "Meta temporarily blocked this account for a policy violation.",
+}
+
+// metaFailureReason is the one-line explanation stored on a failed message.
+func metaFailureReason(code int, title, detail string) string {
+	if hint, ok := metaFailureHints[code]; ok {
+		return fmt.Sprintf("%s (Meta %d)", hint, code)
+	}
+	text := strings.TrimSpace(detail)
+	if text == "" {
+		text = strings.TrimSpace(title)
+	}
+	if text == "" {
+		text = "Meta did not deliver this message."
+	}
+	if code != 0 {
+		return fmt.Sprintf("%s (Meta %d)", text, code)
+	}
+	return text
 }
 
 func mapStatus(eventType string) message.Status {

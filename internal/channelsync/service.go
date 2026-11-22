@@ -838,6 +838,13 @@ func mergeContactWithOutcome(ctx context.Context, contacts contact.Repository, t
 		if customerName == "" {
 			customerName = strings.TrimSpace(name)
 		}
+		// History and echo imports carry no name, only the phone; never let that replace a stored name.
+		if contact.IsPhoneOnlyContactName(customerName, phoneNorm) {
+			customerName = ""
+		}
+		if contact.IsPhoneOnlyContactName(name, phoneNorm) {
+			name = ""
+		}
 		if customerName != "" && customerName != existing.CustomerName {
 			existing.CustomerName = customerName
 			updated = true

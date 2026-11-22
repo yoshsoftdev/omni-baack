@@ -77,6 +77,7 @@ func TestValidateChannelForCampaignRejectsInstagram(t *testing.T) {
 		t.Fatalf("expected validation error, got %v", err)
 	}
 }
+func (s channelRepoStub) UpdateMessagingStatus(context.Context, uuid.UUID, channel.MessagingStatus, string) error { return nil }
 
 func TestValidateChannelForCampaignAllowsWhatsApp(t *testing.T) {
 	teamID := uuid.New()

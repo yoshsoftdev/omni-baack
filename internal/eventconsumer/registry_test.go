@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,7 +22,9 @@ import (
 )
 
 type fakeChannelRepo struct {
-	byPhone map[string]*channel.Channel
+	byPhone         map[string]*channel.Channel
+	messagingStatus channel.MessagingStatus
+	messagingReason string
 }
 
 func (f *fakeChannelRepo) Create(context.Context, *channel.Channel) error { return nil }
@@ -64,6 +67,10 @@ func (f *fakeChannelRepo) FindConnectedByType(context.Context, uuid.UUID, channe
 	return nil, repository.ErrNotFound
 }
 func (f *fakeChannelRepo) UpdateHealthMetadata(context.Context, uuid.UUID, []byte) error { return nil }
+func (f *fakeChannelRepo) UpdateMessagingStatus(_ context.Context, _ uuid.UUID, status channel.MessagingStatus, reason string) error {
+	f.messagingStatus, f.messagingReason = status, reason
+	return nil
+}
 
 type fakeContactRepo struct {
 	byPhone map[string]*contact.Contact
@@ -222,11 +229,15 @@ func (f *fakeMessageRepo) FindByClientMessageID(context.Context, uuid.UUID, uuid
 func (f *fakeMessageRepo) ListByConversation(context.Context, uuid.UUID, uuid.UUID, message.ListFilter, repository.PageParams) (repository.Page[message.Message], error) {
 	return repository.Page[message.Message]{}, nil
 }
-func (f *fakeMessageRepo) UpdateStatus(_ context.Context, _ uuid.UUID, id uuid.UUID, status message.Status) error {
+func (f *fakeMessageRepo) UpdateStatus(_ context.Context, _ uuid.UUID, id uuid.UUID, status message.Status, failureReason string) error {
 	for _, m := range f.byWAMID {
 		if m.ID == id {
 			s := status
 			m.Status = &s
+			m.FailureReason = nil
+			if failureReason != "" {
+				m.FailureReason = &failureReason
+			}
 		}
 	}
 	return nil
@@ -427,6 +438,7 @@ func TestStatusHandler_Progression(t *testing.T) {
 
 	handler := eventconsumer.NewStatusHandler(
 		resolver.NewTenantResolver(chRepo),
+		chRepo,
 		message.NewService(msgRepo, nil, nil, nil, nil, nil, nil),
 		nil,
 		idempotency.NewMemoryStore(time.Hour),
@@ -454,6 +466,52 @@ func TestStatusHandler_Progression(t *testing.T) {
 	final := msgRepo.byWAMID["wamid-status"].Status
 	if final == nil || *final != message.StatusRead {
 		t.Fatalf("expected read status, got %v", final)
+	}
+}
+
+func TestStatusHandler_FailedStoresMetaReason(t *testing.T) {
+	teamID := uuid.New()
+	phoneID := "phone-123"
+	chRepo := &fakeChannelRepo{byPhone: map[string]*channel.Channel{
+		phoneID: {ID: uuid.New(), TeamID: teamID, PhoneNumberID: &phoneID},
+	}}
+	sent := message.StatusSent
+	msgRepo := &fakeMessageRepo{byWAMID: map[string]*message.Message{
+		"wamid.A": {ID: uuid.New(), TeamID: teamID, WAMID: strPtr("wamid.A"), Status: &sent},
+	}}
+	handler := eventconsumer.NewStatusHandler(
+		resolver.NewTenantResolver(chRepo),
+		chRepo,
+		message.NewService(msgRepo, nil, nil, nil, nil, nil, nil),
+		nil,
+		idempotency.NewMemoryStore(time.Hour),
+		&eventconsumer.Metrics{},
+		nil,
+	)
+	payload, _ := json.Marshal(sharedevents.MetaStatusPayload{
+		PhoneNumberID: phoneID,
+		WAMID:         "wamid.A",
+		Status:        "failed",
+		Raw: json.RawMessage(`{"statuses":[{"id":"wamid.A","status":"failed",
+			"errors":[{"code":131031,"title":"Business Account locked"}]}]}`),
+	})
+	if err := handler.Handle(context.Background(), sharedevents.CanonicalEvent{
+		EventID:  uuid.NewString(),
+		Provider: sharedevents.ProviderMeta,
+		Type:     sharedevents.TypeMessageStatusFailed,
+		Payload:  payload,
+	}); err != nil {
+		t.Fatalf("handle: %v", err)
+	}
+	m := msgRepo.byWAMID["wamid.A"]
+	if m.Status == nil || *m.Status != message.StatusFailed {
+		t.Fatalf("expected failed, got %v", m.Status)
+	}
+	if m.FailureReason == nil || !strings.Contains(*m.FailureReason, "locked") || !strings.Contains(*m.FailureReason, "131031") {
+		t.Fatalf("unexpected failure reason %v", m.FailureReason)
+	}
+	if chRepo.messagingStatus != channel.MessagingBlocked || chRepo.messagingReason != *m.FailureReason {
+		t.Fatalf("131031 should block the channel, got %q %q", chRepo.messagingStatus, chRepo.messagingReason)
 	}
 }
 

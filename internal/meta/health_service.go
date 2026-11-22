@@ -2,6 +2,7 @@ package meta
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -62,16 +63,8 @@ func (s *HealthService) CheckChannel(ctx context.Context, teamID, channelID uuid
 
 	result := &HealthResult{Checks: HealthChecks{}}
 
-	creds, err := s.channels.FindCredentials(ctx, channelID)
-	if err != nil || s.cipher == nil {
-		return result, nil
-	}
-
-	token, err := s.cipher.Decrypt(creds.AccessTokenEnc)
-	if err != nil || strings.TrimSpace(token) == "" {
-		return result, nil
-	}
-	if creds.TokenExpiresAt != nil && creds.TokenExpiresAt.Before(time.Now().UTC()) {
+	token, ok := s.channelToken(ctx, channelID)
+	if !ok {
 		return result, nil
 	}
 
@@ -146,3 +139,80 @@ func (s *HealthService) checkInstagramChannel(ctx context.Context, token string,
 
 // SetAuthorizer enables permission checks (TEAM-04); without it the guarded methods deny.
 func (s *HealthService) SetAuthorizer(a Authorizer) { s.authz = a }
+
+// channelToken returns the channel's decrypted, unexpired Meta access token.
+func (s *HealthService) channelToken(ctx context.Context, channelID uuid.UUID) (string, bool) {
+	creds, err := s.channels.FindCredentials(ctx, channelID)
+	if err != nil || s.cipher == nil {
+		return "", false
+	}
+	token, err := s.cipher.Decrypt(creds.AccessTokenEnc)
+	if err != nil || strings.TrimSpace(token) == "" {
+		return "", false
+	}
+	if creds.TokenExpiresAt != nil && creds.TokenExpiresAt.Before(time.Now().UTC()) {
+		return "", false
+	}
+	return token, true
+}
+
+// RefreshMessagingStatus asks Meta now whether the channel can send, stores and returns the channel.
+func (s *HealthService) RefreshMessagingStatus(ctx context.Context, teamID, channelID uuid.UUID, role string) (*channel.Channel, error) {
+	if err := authorize(s.authz, role, permChannelView); err != nil {
+		return nil, err
+	}
+	ch, err := s.channels.FindByID(ctx, teamID, channelID)
+	if err != nil {
+		return nil, serviceerrors.MapRepository(err)
+	}
+	if err := s.SyncMessagingStatus(ctx, ch); err != nil {
+		return nil, serviceerrors.NewValidation("channel", "Could not read the account status from Meta. Try again later or open WhatsApp Manager.")
+	}
+	return s.channels.FindByID(ctx, teamID, channelID)
+}
+
+// SyncMessagingStatus reads health_status for a WhatsApp channel and stores it.
+func (s *HealthService) SyncMessagingStatus(ctx context.Context, ch *channel.Channel) error {
+	if ch.ChannelType == channel.TypeInstagram || ch.WABAID == nil {
+		return nil
+	}
+	token, ok := s.channelToken(ctx, ch.ID)
+	if !ok {
+		return fmt.Errorf("no usable access token for channel %s", ch.ID)
+	}
+	health, err := s.meta.GetWABAHealthStatus(ctx, strings.TrimSpace(*ch.WABAID), token)
+	if err != nil {
+		return err
+	}
+	status, reason := messagingStatusFromHealth(health)
+	return s.channels.UpdateMessagingStatus(ctx, ch.ID, status, reason)
+}
+
+// messagingStatusFromHealth maps Meta health_status to our status plus the first blocking error.
+func messagingStatusFromHealth(h *metapkg.WABAHealthStatus) (channel.MessagingStatus, string) {
+	status := channel.MessagingAvailable
+	switch strings.ToUpper(strings.TrimSpace(h.CanSendMessage)) {
+	case "BLOCKED":
+		status = channel.MessagingBlocked
+	case "LIMITED":
+		status = channel.MessagingLimited
+	}
+	if status == channel.MessagingAvailable {
+		return status, ""
+	}
+	for _, e := range h.Entities {
+		if strings.EqualFold(e.CanSendMessage, "AVAILABLE") || len(e.Errors) == 0 {
+			continue
+		}
+		err := e.Errors[0]
+		reason := strings.TrimSpace(err.ErrorDescription + " " + err.PossibleSolution)
+		if err.ErrorCode != 0 {
+			reason = fmt.Sprintf("%s (Meta %d)", reason, err.ErrorCode)
+		}
+		return status, reason
+	}
+	if status == channel.MessagingBlocked {
+		return status, "Meta is not allowing this WhatsApp account to send messages. Check Account quality in WhatsApp Manager."
+	}
+	return status, "Meta is limiting messages from this WhatsApp account. Check Account quality in WhatsApp Manager."
+}

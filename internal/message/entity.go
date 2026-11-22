@@ -66,6 +66,7 @@ type Message struct {
 	ReceivedAt     time.Time   `json:"received_at"`
 	CreatedAt      time.Time   `json:"created_at"`
 	DeliveryNotice *string     `json:"delivery_notice,omitempty"`
+	FailureReason  *string     `json:"failure_reason,omitempty"`
 }
 
 type ListFilter struct {

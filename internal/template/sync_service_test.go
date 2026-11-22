@@ -143,6 +143,7 @@ func (m *memoryTemplateRepo) UpsertFromSync(_ context.Context, t *template.Templ
 	return nil
 }
 func (m *memoryTemplateRepo) SoftDelete(context.Context, uuid.UUID, uuid.UUID) error { return nil }
+func (s stubChannelRepo) UpdateMessagingStatus(context.Context, uuid.UUID, channel.MessagingStatus, string) error { return nil }
 func (m *memoryTemplateRepo) SoftDeleteExceptMetaIDs(_ context.Context, _, channelID uuid.UUID, keepMetaIDs []string) (int64, error) {
 	keep := make(map[string]struct{}, len(keepMetaIDs))
 	for _, id := range keepMetaIDs {

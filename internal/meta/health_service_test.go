@@ -67,3 +67,4 @@ func TestHealthServiceMissingWABA(t *testing.T) {
 		t.Fatal("expected unhealthy")
 	}
 }
+func (s stubChannelRepo) UpdateMessagingStatus(context.Context, uuid.UUID, channel.MessagingStatus, string) error { return nil }

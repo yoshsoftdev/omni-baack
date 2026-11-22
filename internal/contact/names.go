@@ -42,7 +42,7 @@ func ShouldAutoUpdateContactName(c *Contact) bool {
 	if isPlaceholderContactName(contactName) {
 		return true
 	}
-	if isPhoneOnlyContactName(contactName, c.Phone) {
+	if IsPhoneOnlyContactName(contactName, c.Phone) {
 		return true
 	}
 	if contactName == strings.TrimSpace(c.CustomerName) {
@@ -60,7 +60,7 @@ func isPlaceholderContactName(name string) bool {
 	}
 }
 
-func isPhoneOnlyContactName(name, phone string) bool {
+func IsPhoneOnlyContactName(name, phone string) bool {
 	trimmed := strings.TrimSpace(name)
 	if trimmed == "" {
 		return true

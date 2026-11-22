@@ -239,7 +239,7 @@ func (s *Service) UpdateDeliveryStatus(ctx context.Context, wamid string, status
 	if !shouldApplyStatus(m.Status, status) {
 		return nil
 	}
-	if err := serviceerrors.MapRepository(s.messages.UpdateStatus(ctx, m.TeamID, m.ID, status)); err != nil {
+	if err := serviceerrors.MapRepository(s.messages.UpdateStatus(ctx, m.TeamID, m.ID, status, "")); err != nil {
 		return err
 	}
 	s.publishStatusUpdate(ctx, m, status)

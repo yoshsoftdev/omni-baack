@@ -281,6 +281,7 @@ func Run(role Role) {
 			"conversation_id":   msg.ConversationID.String(),
 			"client_message_id": optionalUUIDString(msg.ClientMessageID),
 			"status":            string(status),
+			"failure_reason":    msg.FailureReason,
 		})
 		if err != nil {
 			return err
@@ -326,6 +327,7 @@ func Run(role Role) {
 	)
 	embeddedSignupService.SetPermissionRefresher(channelSyncService)
 	embeddedSignupService.SetAuthorizer(rbacService)
+	embeddedSignupService.SetBusinessProfiles(metasvc.NewBusinessProfileRepository(db))
 
 	templateService := template.NewService(templateRepo, channelRepo, teamRepo, rbacService, metaSyncService)
 
@@ -369,7 +371,7 @@ func Run(role Role) {
 
 	switch role {
 	case RoleScheduler:
-		startScheduler(ctx, db, log.Logger, windowRecontactService, deliveryReconciler)
+		startScheduler(ctx, db, log.Logger, windowRecontactService, deliveryReconciler, channelRepo, metaHealthService)
 	case RoleEventConsumer:
 		if !cfg.NATS.Enabled {
 			log.Error("event-consumer needs NATS_CONSUMER_ENABLED=true")

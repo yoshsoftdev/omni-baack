@@ -89,6 +89,7 @@ func Register(router fiber.Router, deps Deps) {
 			channels.Delete("/instagram/connection", deps.InstagramOAuth.Disconnect)
 		}
 		channels.Get("/:id/health", deps.Channel.Health)
+		channels.Post("/:id/messaging-status/refresh", deps.Channel.RefreshMessagingStatus)
 		channels.Get("/:id/payment-status", deps.Channel.GetPaymentStatus)
 		channels.Post("/:id/payment-link", deps.Channel.CreatePaymentLink)
 		channels.Post("/:id/embedded-signup/start", deps.Channel.StartEmbeddedSignup)
@@ -105,6 +106,9 @@ func Register(router fiber.Router, deps Deps) {
 
 		embeddedSignup := protected.Group("/embedded-signup")
 		embeddedSignup.Post("/start", deps.Channel.StartTeamEmbeddedSignup)
+		// Before "/:session_id" so the static path is not read as a session id.
+		embeddedSignup.Get("/business-profile", deps.Channel.GetBusinessProfile)
+		embeddedSignup.Put("/business-profile", deps.Channel.SaveBusinessProfile)
 		embeddedSignup.Get("/:session_id", deps.Channel.GetTeamEmbeddedSignupStatus)
 		embeddedSignup.Post("/:session_id/complete", deps.Channel.CompleteTeamEmbeddedSignup)
 	} else if deps.ChannelManagement != nil || deps.InstagramOAuth != nil {

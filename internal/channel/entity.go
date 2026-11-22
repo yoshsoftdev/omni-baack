@@ -39,6 +39,15 @@ const (
 	OnboardingFailed          OnboardingStatus = "failed"
 )
 
+// MessagingStatus is whether Meta currently lets the channel send messages.
+type MessagingStatus string
+
+const (
+	MessagingAvailable MessagingStatus = "available"
+	MessagingLimited   MessagingStatus = "limited"
+	MessagingBlocked   MessagingStatus = "blocked"
+)
+
 // Channel is a workspace messaging channel (WhatsApp or Instagram).
 type Channel struct {
 	ID              uuid.UUID        `json:"id"`
@@ -56,6 +65,9 @@ type Channel struct {
 	IsCoex          bool             `json:"is_coex"`
 	HealthMetadata  []byte           `json:"-"`
 	LastConnectedAt *time.Time       `json:"last_connected_at,omitempty"`
+	MessagingStatus          MessagingStatus `json:"messaging_status"`
+	MessagingStatusReason    *string         `json:"messaging_status_reason,omitempty"`
+	MessagingStatusUpdatedAt *time.Time      `json:"messaging_status_updated_at,omitempty"`
 	CreatedAt       time.Time        `json:"created_at"`
 	UpdatedAt       time.Time        `json:"updated_at"`
 	DeletedAt       *time.Time       `json:"deleted_at,omitempty"`

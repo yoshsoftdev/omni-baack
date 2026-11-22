@@ -38,6 +38,7 @@ type EmbeddedSignupService struct {
 	cfg                 config.MetaConfig
 	readiness           WorkspaceReadinessRefresher
 	permissionRefresher PermissionRefresher
+	profiles            BusinessProfileRepository
 	log                 *slog.Logger
 }
 
@@ -345,9 +346,22 @@ func (s *EmbeddedSignupService) finalizeEmbeddedSignup(
 		return nil, mapOAuthError(err)
 	}
 
-	display, err := s.validateEmbeddedAssets(ctx, wabaID, phoneNumberID, businessID, tokenResp.AccessToken)
+	display, err := s.validateEmbeddedAssets(ctx, wabaID, phoneNumberID, tokenResp.AccessToken)
 	if err != nil {
 		return nil, err
+	}
+	// Reading the business node needs business_management, which signup tokens often lack.
+	// Nothing downstream needs that access, so keep going but never store an ID we could not verify.
+	if businessID != "" {
+		if _, err := s.meta.GetBusiness(ctx, businessID, tokenResp.AccessToken); err != nil {
+			s.log.Warn("embedded_signup_business_unverified",
+				"event", "embedded_signup_business_unverified",
+				"team_id", teamID.String(),
+				"business_id", businessID,
+				"error", err.Error(),
+			)
+			businessID = ""
+		}
 	}
 
 	existing, err = s.resolveSignupChannel(ctx, teamID, existing, phoneNumberID)
@@ -568,7 +582,7 @@ func (s *EmbeddedSignupService) ensureAppSubscribed(ctx context.Context, teamID,
 
 func (s *EmbeddedSignupService) validateEmbeddedAssets(
 	ctx context.Context,
-	wabaID, phoneNumberID, businessID, accessToken string,
+	wabaID, phoneNumberID, accessToken string,
 ) (string, error) {
 	phone, err := s.meta.GetPhoneNumber(ctx, phoneNumberID, accessToken)
 	if err != nil {
@@ -587,11 +601,6 @@ func (s *EmbeddedSignupService) validateEmbeddedAssets(
 	}
 	if !found {
 		return "", serviceerrors.NewValidation("phone_number_id", "The phone number you picked belongs to a different WhatsApp Business account. Run the setup again and choose the account that holds this number.")
-	}
-	if businessID != "" {
-		if _, err := s.meta.GetBusiness(ctx, businessID, accessToken); err != nil {
-			return "", serviceerrors.NewValidation("business_id", "Meta did not give Omni-Chan access to the business portfolio you picked. Run the setup again and choose a business where you are an admin.")
-		}
 	}
 	display := phoneNumberID
 	if phone.DisplayPhoneNumber != "" {

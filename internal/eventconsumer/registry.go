@@ -65,7 +65,7 @@ func NewRegistry(deps Deps) *Registry {
 	}
 	return &Registry{
 		messages:  messages,
-		statuses:  NewStatusHandler(tenantResolver, deps.Messages, deps.Delivery, store, metrics, log),
+		statuses:  NewStatusHandler(tenantResolver, deps.Channels, deps.Messages, deps.Delivery, store, metrics, log),
 		templates: NewTemplateHandler(tenantResolver, deps.Channels, deps.Templates, store, metrics, log),
 		channels:  NewChannelHandler(tenantResolver, deps.Channels, deps.ChannelSync, store, metrics, log),
 		dlq:       deps.DLQ,

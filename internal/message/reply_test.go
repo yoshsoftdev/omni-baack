@@ -45,7 +45,7 @@ func (s *stubMessageRepo) FindByClientMessageID(context.Context, uuid.UUID, uuid
 func (s *stubMessageRepo) ListByConversation(context.Context, uuid.UUID, uuid.UUID, ListFilter, repository.PageParams) (repository.Page[Message], error) {
 	return repository.Page[Message]{}, nil
 }
-func (s *stubMessageRepo) UpdateStatus(context.Context, uuid.UUID, uuid.UUID, Status) error { return nil }
+func (s *stubMessageRepo) UpdateStatus(context.Context, uuid.UUID, uuid.UUID, Status, string) error { return nil }
 func (s *stubMessageRepo) MarkDeletedByID(context.Context, uuid.UUID, uuid.UUID, DeletedBySource) error {
 	return nil
 }

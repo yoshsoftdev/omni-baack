@@ -14,6 +14,7 @@ const (
 	LockWindowRecontact      int64 = 0x6f6d6e6901
 	LockDeliveryReconcile    int64 = 0x6f6d6e6902
 	LockPurgeProcessedEvents int64 = 0x6f6d6e6903
+	LockMessagingStatus      int64 = 0x6f6d6e6904
 )
 
 // RunExclusive runs fn only if this process wins the advisory lock; otherwise

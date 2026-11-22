@@ -21,7 +21,7 @@ type Repository interface {
 	FindByWAMIDKey(ctx context.Context, teamID, conversationID uuid.UUID, key string) (*Message, error)
 	FindByClientMessageID(ctx context.Context, teamID, conversationID, clientMessageID uuid.UUID) (*Message, error)
 	ListByConversation(ctx context.Context, teamID, conversationID uuid.UUID, filter ListFilter, page repository.PageParams) (repository.Page[Message], error)
-	UpdateStatus(ctx context.Context, teamID, id uuid.UUID, status Status) error
+	UpdateStatus(ctx context.Context, teamID, id uuid.UUID, status Status, failureReason string) error
 	MarkDeletedByID(ctx context.Context, teamID, id uuid.UUID, source DeletedBySource) error
 	MarkDeletedByWAMID(ctx context.Context, teamID uuid.UUID, wamid string, source DeletedBySource) error
 }
@@ -65,7 +65,7 @@ func (r *PostgresRepository) Create(ctx context.Context, m *Message) error {
 func (r *PostgresRepository) FindByID(ctx context.Context, teamID, id uuid.UUID) (*Message, error) {
 	return scanMessage(r.db.Pool.QueryRow(ctx, `
 		SELECT id, client_message_id, conversation_id, team_id, channel_id, direction, sender, recipient,
-			content, content_type, wamid, reply_to_wamid, reply_to_message_id, status, is_deleted, deleted_at, deleted_by_source, raw_payload, received_at, created_at
+			content, content_type, wamid, reply_to_wamid, reply_to_message_id, status, is_deleted, deleted_at, deleted_by_source, failure_reason, raw_payload, received_at, created_at
 		FROM messages WHERE id = $1 AND team_id = $2
 		ORDER BY created_at DESC LIMIT 1
 	`, id, teamID))
@@ -74,7 +74,7 @@ func (r *PostgresRepository) FindByID(ctx context.Context, teamID, id uuid.UUID)
 func (r *PostgresRepository) FindByWAMID(ctx context.Context, wamid string) (*Message, error) {
 	return scanMessage(r.db.Pool.QueryRow(ctx, `
 		SELECT id, client_message_id, conversation_id, team_id, channel_id, direction, sender, recipient,
-			content, content_type, wamid, reply_to_wamid, reply_to_message_id, status, is_deleted, deleted_at, deleted_by_source, raw_payload, received_at, created_at
+			content, content_type, wamid, reply_to_wamid, reply_to_message_id, status, is_deleted, deleted_at, deleted_by_source, failure_reason, raw_payload, received_at, created_at
 		FROM messages WHERE wamid = $1
 		ORDER BY created_at DESC LIMIT 1
 	`, wamid))
@@ -88,7 +88,7 @@ func (r *PostgresRepository) FindByWAMIDKey(ctx context.Context, teamID, convers
 
 	msg, err := scanMessage(r.db.Pool.QueryRow(ctx, `
 		SELECT id, client_message_id, conversation_id, team_id, channel_id, direction, sender, recipient,
-			content, content_type, wamid, reply_to_wamid, reply_to_message_id, status, is_deleted, deleted_at, deleted_by_source, raw_payload, received_at, created_at
+			content, content_type, wamid, reply_to_wamid, reply_to_message_id, status, is_deleted, deleted_at, deleted_by_source, failure_reason, raw_payload, received_at, created_at
 		FROM messages
 		WHERE team_id = $1 AND conversation_id = $2 AND wamid_key = $3
 		ORDER BY created_at DESC LIMIT 1
@@ -102,7 +102,7 @@ func (r *PostgresRepository) FindByWAMIDKey(ctx context.Context, teamID, convers
 
 	rows, err := r.db.Pool.Query(ctx, `
 		SELECT id, client_message_id, conversation_id, team_id, channel_id, direction, sender, recipient,
-			content, content_type, wamid, reply_to_wamid, reply_to_message_id, status, is_deleted, deleted_at, deleted_by_source, raw_payload, received_at, created_at
+			content, content_type, wamid, reply_to_wamid, reply_to_message_id, status, is_deleted, deleted_at, deleted_by_source, failure_reason, raw_payload, received_at, created_at
 		FROM messages
 		WHERE team_id = $1 AND conversation_id = $2 AND wamid IS NOT NULL
 		ORDER BY created_at DESC LIMIT 200
@@ -127,7 +127,7 @@ func (r *PostgresRepository) FindByWAMIDKey(ctx context.Context, teamID, convers
 func (r *PostgresRepository) FindByClientMessageID(ctx context.Context, teamID, conversationID, clientMessageID uuid.UUID) (*Message, error) {
 	return scanMessage(r.db.Pool.QueryRow(ctx, `
 		SELECT id, client_message_id, conversation_id, team_id, channel_id, direction, sender, recipient,
-			content, content_type, wamid, reply_to_wamid, reply_to_message_id, status, is_deleted, deleted_at, deleted_by_source, raw_payload, received_at, created_at
+			content, content_type, wamid, reply_to_wamid, reply_to_message_id, status, is_deleted, deleted_at, deleted_by_source, failure_reason, raw_payload, received_at, created_at
 		FROM messages
 		WHERE team_id = $1 AND conversation_id = $2 AND client_message_id = $3 AND is_deleted = FALSE
 		ORDER BY created_at DESC LIMIT 1
@@ -153,7 +153,7 @@ func (r *PostgresRepository) ListByConversation(ctx context.Context, teamID, con
 	args = append(args, page.Limit(), page.Offset())
 	rows, err := r.db.Pool.Query(ctx, fmt.Sprintf(`
 		SELECT id, client_message_id, conversation_id, team_id, channel_id, direction, sender, recipient,
-			content, content_type, wamid, reply_to_wamid, reply_to_message_id, status, is_deleted, deleted_at, deleted_by_source, raw_payload, received_at, created_at
+			content, content_type, wamid, reply_to_wamid, reply_to_message_id, status, is_deleted, deleted_at, deleted_by_source, failure_reason, raw_payload, received_at, created_at
 		FROM messages WHERE %s ORDER BY created_at DESC LIMIT $%d OFFSET $%d
 	`, where, len(args)-1, len(args)), args...)
 	if err != nil {
@@ -171,13 +171,13 @@ func (r *PostgresRepository) ListByConversation(ctx context.Context, teamID, con
 	return repository.Page[Message]{Items: items, Pagination: repository.NewMeta(page.Page, page.PageSize, total)}, rows.Err()
 }
 
-func (r *PostgresRepository) UpdateStatus(ctx context.Context, teamID, id uuid.UUID, status Status) error {
+func (r *PostgresRepository) UpdateStatus(ctx context.Context, teamID, id uuid.UUID, status Status, failureReason string) error {
 	tag, err := r.db.Pool.Exec(ctx, `
-		UPDATE messages SET status = $1
+		UPDATE messages SET status = $1, failure_reason = NULLIF($4, '')
 		WHERE id = $2 AND team_id = $3 AND created_at = (
 			SELECT created_at FROM messages WHERE id = $2 AND team_id = $3 ORDER BY created_at DESC LIMIT 1
 		)
-	`, string(status), id, teamID)
+	`, string(status), id, teamID, failureReason)
 	if err != nil {
 		return repository.MapError(err)
 	}
@@ -260,7 +260,7 @@ func scanMessageRow(row pgx.Row) (*Message, error) {
 	var deletedBySource *string
 	err := row.Scan(
 		&m.ID, &m.ClientMessageID, &m.ConversationID, &m.TeamID, &m.ChannelID, &direction, &m.Sender, &m.Recipient,
-		&m.Content, &contentType, &m.WAMID, &m.ReplyToWAMID, &m.ReplyToMessageID, &status, &m.IsDeleted, &m.DeletedAt, &deletedBySource, &m.RawPayload, &m.ReceivedAt, &m.CreatedAt,
+		&m.Content, &contentType, &m.WAMID, &m.ReplyToWAMID, &m.ReplyToMessageID, &status, &m.IsDeleted, &m.DeletedAt, &deletedBySource, &m.FailureReason, &m.RawPayload, &m.ReceivedAt, &m.CreatedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
